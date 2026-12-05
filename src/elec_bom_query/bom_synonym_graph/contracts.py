@@ -167,6 +167,9 @@ class RewriteTreeResult:
     pruned_by_electrical_guard: int
     cache_hit: bool
     cycle_report: CycleReport
+    # Provenance report for single-hop intercept-recommendation backfill performed
+    # by the rewrite entry (entries are plain JSON-serializable trace dicts).
+    backfill_report: tuple[dict[str, Any], ...] = field(default_factory=tuple)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -180,4 +183,5 @@ class RewriteTreeResult:
             "pruned_by_electrical_guard": self.pruned_by_electrical_guard,
             "cache_hit": self.cache_hit,
             "cycle_report": self.cycle_report.to_dict(),
+            "backfill_report": [dict(entry) for entry in self.backfill_report],
         }

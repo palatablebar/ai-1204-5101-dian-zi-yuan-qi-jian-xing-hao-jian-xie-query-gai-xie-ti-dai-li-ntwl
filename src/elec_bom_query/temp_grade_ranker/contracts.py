@@ -63,6 +63,7 @@ class RankedCandidate:
     compliance_status: str
     package: str
     lineage_path: tuple[str, ...] = field(default_factory=tuple)
+    score_detail: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -75,6 +76,7 @@ class RankedCandidate:
             "compliance_status": self.compliance_status,
             "package": self.package,
             "lineage_path": list(self.lineage_path),
+            "score_detail": self.score_detail,
         }
 
 

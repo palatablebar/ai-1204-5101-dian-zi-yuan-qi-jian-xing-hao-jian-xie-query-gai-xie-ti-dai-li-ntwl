@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from typing import Sequence
+from typing import Any, Sequence
 
 from ..eol_compliance_gate.contracts import ComplianceStatus, EvaluatedCandidate
 from ..package_normalizer.contracts import NormalizedPartQuery, TempGrade
@@ -181,42 +181,86 @@ def _parse_temp_grade(name: str) -> TempGrade:
         return TempGrade.UNKNOWN
 
 
+def compute_candidate_score(
+    item: EvaluatedCandidate,
+    query: NormalizedPartQuery,
+    config: RankerConfig,
+) -> tuple[float, bool, dict[str, Any]]:
+    """Compute the pre-softmax logit plus a reviewable component breakdown.
+
+    The same formula applies to graph-derived candidates and to single-hop
+    intercept-recommendation backfill candidates, so ordering never uses a
+    separate release criterion.
+    """
+    cand = item.candidate
+    terms: dict[str, float] = {}
+
+    # Base score derived from cumulative synonym path weight and hop depth
+    weight_term = 2.6 * cand.cumulative_weight
+    depth_term = -0.18 * cand.best_depth
+    base_logit = weight_term + depth_term
+    terms["path_weight"] = round(weight_term, 6)
+    terms["hop_depth"] = round(depth_term, 6)
+
+    # Direct-seed prior (modest unless the query carries spec corroboration)
+    seed_prior = 0.0
+    if cand.is_direct_seed:
+        seed_prior = 0.25 if query.package_spec or query.primary_quantity else -0.15
+        base_logit += seed_prior
+    terms["direct_seed_prior"] = round(seed_prior, 6)
+
+    # Package match bonus / SMD-chip mismatch penalty
+    package_adjustment = 0.0
+    if query.package_spec and cand.package:
+        if cand.package == query.package_spec.canonical_code:
+            package_adjustment = config.package_match_bonus
+        elif query.package_spec.package_family == "SMD_CHIP":
+            package_adjustment = -1.2
+    base_logit += package_adjustment
+    terms["package_adjustment"] = round(package_adjustment, 6)
+
+    # Temperature grade sufficiency check (automotive >= industrial >= commercial)
+    cand_grade = _parse_temp_grade(cand.temp_grade)
+    req_grade = query.temp_spec.grade if query.temp_spec else TempGrade.UNKNOWN
+    temp_compatible = True
+    temp_adjustment = 0.0
+    if req_grade != TempGrade.UNKNOWN and cand_grade != TempGrade.UNKNOWN:
+        if cand_grade.severity_rank >= req_grade.severity_rank:
+            temp_adjustment = 0.45
+        else:
+            temp_compatible = False
+            gap = req_grade.severity_rank - cand_grade.severity_rank
+            temp_adjustment = -config.temp_grade_mismatch_penalty * gap
+    base_logit += temp_adjustment
+    terms["temp_grade_adjustment"] = round(temp_adjustment, 6)
+
+    # NRND warning penalty
+    nrnd_adjustment = -config.nrnd_warning_penalty if item.status == ComplianceStatus.NRND else 0.0
+    base_logit += nrnd_adjustment
+    terms["nrnd_warning_adjustment"] = round(nrnd_adjustment, 6)
+
+    detail: dict[str, Any] = {
+        "terms": terms,
+        "candidate_temp_grade": cand.temp_grade,
+        "required_temp_grade": req_grade.value,
+        "temp_grade_compatible": temp_compatible,
+        "compliance_status": item.status.value,
+        "relation": cand.relation,
+        "cumulative_weight": round(cand.cumulative_weight, 6),
+        "best_depth": cand.best_depth,
+        "is_direct_seed": cand.is_direct_seed,
+    }
+    return base_logit, temp_compatible, detail
+
+
 def score_candidate_logit(
     item: EvaluatedCandidate,
     query: NormalizedPartQuery,
     config: RankerConfig,
 ) -> tuple[float, bool]:
     """Compute pre-softmax domain logit combining graph weight, temp grade, package, and compliance."""
-    cand = item.candidate
-    # Base score derived from cumulative synonym path weight and hop depth
-    base_logit = 2.6 * cand.cumulative_weight - 0.18 * cand.best_depth
-    if cand.is_direct_seed:
-        # Unbacked direct seed without graph corroboration gets modest prior unless backed by specs
-        base_logit += 0.25 if query.package_spec or query.primary_quantity else -0.15
-
-    # Package match bonus
-    if query.package_spec and cand.package:
-        if cand.package == query.package_spec.canonical_code:
-            base_logit += config.package_match_bonus
-        elif query.package_spec.package_family == "SMD_CHIP":
-            base_logit -= 1.2
-
-    # Temperature grade sufficiency check (automotive >= industrial >= commercial)
-    cand_grade = _parse_temp_grade(cand.temp_grade)
-    req_grade = query.temp_spec.grade if query.temp_spec else TempGrade.UNKNOWN
-    temp_compatible = True
-    if req_grade != TempGrade.UNKNOWN and cand_grade != TempGrade.UNKNOWN:
-        if cand_grade.severity_rank >= req_grade.severity_rank:
-            base_logit += 0.45
-        else:
-            temp_compatible = False
-            gap = req_grade.severity_rank - cand_grade.severity_rank
-            base_logit -= config.temp_grade_mismatch_penalty * gap
-
-    if item.status == ComplianceStatus.NRND:
-        base_logit -= config.nrnd_warning_penalty
-
-    return base_logit, temp_compatible
+    logit, temp_compatible, _detail = compute_candidate_score(item, query, config)
+    return logit, temp_compatible
 
 
 def rank_and_assess_ood(
@@ -253,10 +297,10 @@ def rank_and_assess_ood(
             ),
         )
 
-    scored_rows: list[tuple[EvaluatedCandidate, float, bool]] = []
+    scored_rows: list[tuple[EvaluatedCandidate, float, bool, dict[str, Any]]] = []
     for item in evaluated:
-        logit, temp_ok = score_candidate_logit(item, query, config)
-        scored_rows.append((item, logit, temp_ok))
+        logit, temp_ok, detail = compute_candidate_score(item, query, config)
+        scored_rows.append((item, logit, temp_ok, detail))
 
     logits = [row[1] for row in scored_rows]
     probs = stable_softmax(logits, temperature=temp)
@@ -270,7 +314,7 @@ def rank_and_assess_ood(
     )
 
     ranked: list[RankedCandidate] = []
-    for idx, ((item, logit, temp_ok), prob) in enumerate(zipped, 1):
+    for idx, ((item, logit, temp_ok, score_detail), prob) in enumerate(zipped, 1):
         ranked.append(
             RankedCandidate(
                 rank=idx,
@@ -282,6 +326,7 @@ def rank_and_assess_ood(
                 compliance_status=item.status.value,
                 package=item.candidate.package,
                 lineage_path=item.candidate.lineage_path,
+                score_detail=score_detail,
             )
         )
 

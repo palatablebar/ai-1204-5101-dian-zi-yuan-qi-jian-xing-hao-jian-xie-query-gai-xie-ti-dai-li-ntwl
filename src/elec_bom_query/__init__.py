@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +18,13 @@ from .eol_compliance_gate import (
 from .lexicon_release_ctrl import EditionSnapshot, LexiconReleaseService
 from .package_normalizer import NormalizedPartQuery, NormalizerPolicy, PackageNormalizerService
 from .part_tokenizer import PartTokenizerService, TokenizationResult, TokenizerConfig
+from .replacement_backfill import (
+    BackfillConfig,
+    apply_backfill_to_tree,
+    finalize_backfill_report,
+    merge_compliance_results,
+    plan_recommendation_backfill,
+)
 from .rewrite_audit_log import (
     AuditQueryFilter,
     ReplayVerificationSummary,
@@ -77,6 +84,7 @@ class BomRewritePipeline:
         self.graph = BomSynonymGraphService(GraphSearchConfig.from_dict(cfg.get("graph_search")))
         self.compliance = EolComplianceGateService(ComplianceGateConfig.from_dict(cfg.get("compliance_gate")))
         self.ranker = TempGradeRankerService(RankerConfig.from_dict(cfg.get("ranker")))
+        self.backfill_config = BackfillConfig.from_dict(cfg.get("replacement_backfill"))
         rel_cfg = cfg.get("release_ctrl") or {}
         self.releases = LexiconReleaseService(
             registry=registry,
@@ -93,7 +101,14 @@ class BomRewritePipeline:
         pinned_edition: str | int | None = None,
         persist_audit: bool = True,
     ) -> RewritePipelineResponse:
-        """Execute M1 -> M2 -> M6 -> M3 -> M4 -> M5 -> M7 for a component query."""
+        """Execute M1 -> M2 -> M6 -> M3 -> M4 -> recommendation backfill -> M5 -> M7.
+
+        When a first-pass BLOCK ticket carries an explicit recommended replacement
+        that the graph tree did not surface, the recommendation is fed back into
+        the rewrite tree as a provenanced single-hop candidate, re-checked by the
+        same M4 gate (a recommendation that is itself blocked stays intercepted),
+        merged with the original tickets, and ranked by the same M5 ranker.
+        """
         req_id = request_id or f"req-{uuid.uuid4().hex[:10]}"
         edition = (
             self.releases.get_edition(pinned_edition)
@@ -104,7 +119,31 @@ class BomRewritePipeline:
         norm_query = self.normalizer.normalize(tok_result)
         rewrite_tree = self.graph.expand(norm_query, edition)
         comp_result = self.compliance.evaluate_tree(rewrite_tree, edition, eval_time_utc=eval_time_utc)
+
+        # Single-hop feedback of explicit ticket recommendations into the tree.
+        # Only first-pass blocked tickets are consulted; no graph re-expansion and
+        # no recommendation-chain follow-up happens here.
+        backfill_plan = plan_recommendation_backfill(
+            rewrite_tree=rewrite_tree,
+            compliance=comp_result,
+            query=norm_query,
+            edition=edition,
+            config=self.backfill_config,
+        )
+        rewrite_tree = apply_backfill_to_tree(rewrite_tree, backfill_plan)
+        if backfill_plan.injected_candidates:
+            backfill_compliance = self.compliance.evaluate_candidates(
+                backfill_plan.injected_candidates,
+                edition,
+                eval_time_utc=eval_time_utc,
+            )
+            comp_result = merge_compliance_results(comp_result, backfill_compliance)
+
         rank_result = self.ranker.rank(comp_result, norm_query, edition=edition)
+        rewrite_tree = replace(
+            rewrite_tree,
+            backfill_report=finalize_backfill_report(backfill_plan, comp_result, rank_result),
+        )
 
         if persist_audit:
             audit_rec = self.audit.record_execution(
@@ -211,5 +250,13 @@ def build_pipeline(
 __all__ = [
     "BomRewritePipeline",
     "RewritePipelineResponse",
+    "BackfillConfig",
+    "BackfillPlan",
+    "BackfillTraceEntry",
+    "BackfillItem",
     "build_pipeline",
+    "plan_recommendation_backfill",
+    "apply_backfill_to_tree",
+    "merge_compliance_results",
+    "finalize_backfill_report",
 ]

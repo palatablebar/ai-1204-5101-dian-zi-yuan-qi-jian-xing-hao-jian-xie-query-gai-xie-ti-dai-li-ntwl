@@ -37,6 +37,18 @@ def _run_batch_file(sample_file: Path, mode_name: str, policy_path: Path, seed_p
                 request_id=item.get("request_id"),
             )
             offset_check = pipeline.tokenizer.verify_offset_invariants(resp.tokenization)
+            backfill_report = list(resp.rewrite_tree.backfill_report)
+            injected_codes = {
+                str(entry.get("recommendation", ""))
+                for entry in backfill_report
+                if entry.get("injected")
+            }
+            backfill_ranked = [
+                c.part_code for c in resp.ranking.candidates if c.part_code in injected_codes
+            ]
+            backfill_blocked = [
+                t.part_code for t in resp.compliance.blocked_tickets if t.part_code in injected_codes
+            ]
             results.append(
                 {
                     "request_id": resp.request_id,
@@ -50,6 +62,13 @@ def _run_batch_file(sample_file: Path, mode_name: str, policy_path: Path, seed_p
                     "blocked_count": len(resp.compliance.blocked_tickets),
                     "blocked_parts": [t.part_code for t in resp.compliance.blocked_tickets],
                     "warned_parts": [t.part_code for t in resp.compliance.warned_tickets],
+                    "backfilled_parts": sorted(injected_codes),
+                    "backfill_ranked_parts": backfill_ranked,
+                    "backfill_blocked_parts": backfill_blocked,
+                    "backfill_states": {
+                        str(entry.get("recommendation", "")): str(entry.get("state", ""))
+                        for entry in backfill_report
+                    },
                     "ood_reasons": list(resp.ranking.ood_assessment.reasons),
                     "cycle_breaks": resp.rewrite_tree.cycle_breaks,
                 }

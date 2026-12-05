@@ -266,7 +266,9 @@
       "effective_from": "2025-07-01T00:00:00Z",
       "effective_until": null,
       "rohs_compliant": false,
-      "recommended_replacement": "SN74HCT00DR"
+      "recommended_replacement": "SN74HCT00DR",
+      "replacement_temp_grade": "INDUSTRIAL",
+      "replacement_voltage_v": 5.0
     },
     {
       "rule_id": "PROHIB-2026-003",

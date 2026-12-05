@@ -69,6 +69,10 @@ class EolRuleSpec:
     effective_until: str | None = None
     rohs_compliant: bool = True
     recommended_replacement: str = ""
+    # Optional curated rating of the recommended part itself, used by the rewrite
+    # entry's single-hop recommendation backfill to enforce the query floor.
+    replacement_temp_grade: str = "UNKNOWN"
+    replacement_voltage_v: float = 0.0
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "EolRuleSpec":
@@ -83,6 +87,8 @@ class EolRuleSpec:
             effective_until=str(eff_until).strip() if eff_until else None,
             rohs_compliant=bool(data.get("rohs_compliant", True)),
             recommended_replacement=str(data.get("recommended_replacement", "")).strip().upper(),
+            replacement_temp_grade=str(data.get("replacement_temp_grade", "UNKNOWN")).strip().upper() or "UNKNOWN",
+            replacement_voltage_v=max(0.0, float(data.get("replacement_voltage_v", 0.0) or 0.0)),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -96,6 +102,8 @@ class EolRuleSpec:
             "effective_until": self.effective_until,
             "rohs_compliant": self.rohs_compliant,
             "recommended_replacement": self.recommended_replacement,
+            "replacement_temp_grade": self.replacement_temp_grade,
+            "replacement_voltage_v": round(self.replacement_voltage_v, 6),
         }
 
 

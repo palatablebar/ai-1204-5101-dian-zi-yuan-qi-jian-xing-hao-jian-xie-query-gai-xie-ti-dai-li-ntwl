@@ -24,6 +24,14 @@
     "default_rohs_required": true,
     "cache_max_entries": 256
   },
+  "replacement_backfill": {
+    "enabled": true,
+    "recommendation_weight": 0.9,
+    "recommendation_depth": 1,
+    "enforce_spec_floor": true,
+    "unknown_spec_policy": "ADMIT",
+    "max_backfill_candidates": 6
+  },
   "ranker": {
     "temperature": 1.35,
     "min_temperature": 0.1,

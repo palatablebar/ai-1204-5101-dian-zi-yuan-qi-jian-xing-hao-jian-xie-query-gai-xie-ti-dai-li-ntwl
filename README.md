@@ -13,6 +13,7 @@
 - **M5 `temp_grade_ranker`**：基于最大偏移 Log-Sum-Exp 的数值稳定温度缩放 Softmax、验证集 NLL 温度校准与 ECE/Brier 指标评估，以及基于自由能与最大 Logit 的 OOD / 低覆盖拒识门控。
 - **M6 `lexicon_release_ctrl`**：SQLite WAL 模式下的词典世代管理、乐观锁提交（`expected_version`）、确定性灰度切流（Canary Split）、版本回滚与规范化 `config_hash` 广播。
 - **M7 `rewrite_audit_log`**：每次改写执行的 WAL 审计台账持久化、临时文件 `fsync + os.replace` 原子 JSON 导出，以及跨词典版本的确定性回放核验。
+- **改写入口推荐料单跳回灌**：当查询命中全线停产/前缀阻断器件时，拦截单所附 `recommended_replacement` 会经现改写入口（CLI `rewrite` 与 `/api/v1/rewrite` 同源）以带溯源的 `INTERCEPT_RECOMMENDATION` 候选回到改写树，并在同一 M4 闸门复检、同一 M5 排序口径下进入终排；推荐料再停产仍拦截、原拦截单与台账记录不丢失、不沿推荐链/图边多跳带回禁料；补回料温区与耐压不得低于查询诉求，排序先后由统一 logit 与 `rewrite_tree.backfill_report` / `RankedCandidate.score_detail` 给出可复核依据。
 
 ## 快速运行（零第三方依赖）
 
